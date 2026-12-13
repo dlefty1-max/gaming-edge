@@ -113,7 +113,18 @@
       <div class="bankroll-value" id="bankrollValue">$0.00</div>
     </div>
   </div>
-  <div id="buildStamp" style="text-align:right;font-size:10px;color:#888;padding:2px 4px 0 0;">Build 2026-12-13 UTC · edge-scale-fix</div>
+  <div id="buildStamp" style="text-align:right;font-size:11px;color:#888;padding:2px 4px 0 0;">
+    <details style="display:inline-block; text-align:left;">
+      <summary style="cursor:pointer; list-style:none; text-align:right;">Build: <b style="color:#5B6B7B;">v4 · Edge Scale + Totals Fix</b> · 2026-12-13 ▾</summary>
+      <div style="margin-top:4px; padding:6px 8px; background:#F4F7F9; border-radius:6px; font-size:11px; line-height:1.5; color:#5C6B78;">
+        <div><b>v4 · Edge Scale + Totals Fix</b> (2026-12-13) — Edge scan no longer stretches gaps twice at high efficiency weights; injuries count in full at 100%; over/under uses this season's scoring unless a team has played no games.</div>
+        <div><b>v3 · Props Track Record</b> (2026-10-04) — saves each props scan and grades it against box scores.</div>
+        <div><b>v2 · Seed Compare</b> (2026-10-04) — Backtest button comparing last-year seed vs. fresh start.</div>
+        <div><b>v1 · Auto-Pick Track Record</b> (2026-10-04) — numbering starts here; older builds are unnumbered. — logs and grades the Pick 6 Best 6 picks.</div>
+        <div style="margin-top:4px; color:#8A96A1;">The bold version number and name above is what you are running. If it doesn't match the latest one you were given, you're on an older copy.</div>
+      </div>
+    </details>
+  </div>
   <nav>
     <button id="tabScheduleBtn" class="active">Schedule</button>
     <button id="tabLedgerBtn">My Bets</button>
@@ -1768,11 +1779,21 @@ async function fetchTeamRecord(league, teamId) {
 // historical records (confirmed — it silently ignores it and returns current-season data
 // regardless), so computing last season's record directly from the scoreboard is the only
 // reliable path. Reuses fetchWeekResults, already proven throughout the backtest features.
+const seasonResultsMemo = {}; // "league-year" -> promise of [week1 results, week2 results, ...], fetched once and shared by every team
+function loadSeasonResultsOnce(league, year) {
+  const k = `${league}-${year}`;
+  if (!seasonResultsMemo[k]) {
+    seasonResultsMemo[k] = Promise.all(Array.from({ length: 18 }, (_, i) => fetchWeekResults(league, year, i + 1, 2).catch(() => [])))
+      .then(r => { if (r.every(x => x.length === 0)) delete seasonResultsMemo[k]; return r; }); // don't remember a total failure
+  }
+  return seasonResultsMemo[k];
+}
+
 async function fetchLastSeasonRecordFromSchedule(league, teamId, year) {
   let wins = 0, losses = 0, ties = 0, pf = 0, pa = 0, games = 0;
+  const allWeeks = await loadSeasonResultsOnce(league, year);
   for (let w = 1; w <= 18; w++) {
-    let results = [];
-    try { results = await fetchWeekResults(league, year, w, 2); } catch (e) { continue; }
+    const results = allWeeks[w - 1] || [];
     const g = results.find(r => String(r.homeId) === String(teamId) || String(r.awayId) === String(teamId));
     if (!g) continue;
     const isHome = String(g.homeId) === String(teamId);
@@ -1797,6 +1818,12 @@ async function fetchLastSeasonRecordFromSchedule(league, teamId, year) {
 async function fetchTeamRecordWithFallback(league, teamId, year) {
   let rec = await fetchTeamRecord(league, teamId).catch(() => null);
   if (rec && rec.gamesPlayed > 0) return { ...rec, fromLastSeason: false };
+  // ESPN's team page sometimes comes back without this season's record even though games HAVE been
+  // played. Before falling back to last season, rebuild this season's scoring from the completed
+  // games themselves — only a team with no games played this season (true of Week 1) should ever
+  // be judged on last year's numbers.
+  const thisYearRec = await fetchLastSeasonRecordFromSchedule(league, teamId, year).catch(() => null);
+  if (thisYearRec) return { ...(rec || {}), ...thisYearRec, fromLastSeason: false };
   const lastYearRec = await fetchLastSeasonRecordFromSchedule(league, teamId, year - 1).catch(() => null);
   if (lastYearRec) return lastYearRec;
   return rec ? { ...rec, fromLastSeason: false } : null;
